@@ -1,13 +1,9 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-<script src="coi-serviceworker.js"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>云端批量视频混剪工作台</title>
-<!-- 替换为国内高速稳定 CDN，解决加载卡死导致按钮无反应 -->
-<script src="https://staticfile.net"></script>
-<script src="https://jsdelivr.net"></script>
 <style>
   :root {
     --primary: #2563EB; --primary-hover: #1D4ED8;
@@ -187,10 +183,11 @@
   </div>
 </div>
 
+<!-- 放在页面最底部异步加载，彻底杜绝阻塞登录按钮 -->
+<script src="https://staticfile.net"></script>
+<script src="https://jsdelivr.net"></script>
+
 <script>
-  // ==========================================
-  // 1. 账号权限模块（最优先独立加载，不受外部引擎影响）
-  // ==========================================
   const ACCOUNTS = {
     "try3": { pass: "123456", type: "count", maxCount: 3, label: "3次体验版" },
     "day3": { pass: "123456", type: "days", maxDays: 3, label: "3天体验版" },
@@ -224,3 +221,9 @@
     let rec = getRecord(u) || { usedCount: 0, firstLogin: Date.now() };
 
     if (cfg.type === "count" && rec.usedCount >= cfg.maxCount) {
+      errEl.textContent = `该账号（${cfg.maxCount}次试用）已用完，登录已失效。`;
+      errEl.style.display = "block";
+      return;
+    }
+
+    if (cfg.type === "days") {
