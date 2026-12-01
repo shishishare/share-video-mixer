@@ -289,3 +289,20 @@ document.getElementById("startBtn").onclick = async function() {
     dlBtn.style.display = "block";
   } catch (err) {
     console.error(err);
+        banner.className = "status-banner";
+    statusText.textContent = "合成异常：" + (err.message || "网络或视频编码异常，请重试。");
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+document.getElementById("downloadBtn").onclick = function() {
+  if (!outputZipBlob) return;
+  var url = URL.createObjectURL(outputZipBlob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = "批量合成视频_" + new Date().getTime() + ".zip";
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
