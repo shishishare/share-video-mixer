@@ -178,9 +178,39 @@ function cartesian(arrays) {
   }, [[]]);
 }
 
+// 多线路自动测速加载 FFmpeg 核心引擎（解决 GitHub 下载 25MB wasm 断流问题）
+async function loadFFmpegWithFallback(statusText) {
+  if (ffmpegInstance && ffmpegInstance.isLoaded()) return;
+  var createFFmpeg = FFmpeg.createFFmpeg;
+
+  var coreCandidates = [
+    "https://npmmirror.com",
+    "https://elemecdn.com",
+    new URL("./ffmpeg-core.js", window.location.href).href
+  ];
+
+  var lastErr = null;
+  for (var idx = 0; idx < coreCandidates.length; idx++) {
+    try {
+      statusText.textContent = "正在高速加载本地合成核心（线路 " + (idx + 1) + "/" + coreCandidates.length + "，首次约需 3~8 秒）...";
+      ffmpegInstance = createFFmpeg({
+        log: false,
+        mainName: "main",
+        corePath: coreCandidates[idx]
+      });
+      await ffmpegInstance.load();
+      return;
+    } catch (e) {
+      console.warn("线路 " + (idx + 1) + " 加载失败，自动切换下一线路:", e);
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error("所有引擎线路均加载失败，请检查网络连接");
+}
+
 document.getElementById("startBtn").onclick = async function() {
   if (typeof FFmpeg === "undefined" || typeof JSZip === "undefined") {
-    alert("本地引擎文件尚未加载完毕，请稍等 3 秒后再试！");
+    alert("基础脚本尚未加载完毕，请稍等 3 秒后再试！");
     return;
   }
   var cfg = ACCOUNTS[currentUser];
@@ -203,21 +233,12 @@ document.getElementById("startBtn").onclick = async function() {
   btn.disabled = true;
   dlBtn.style.display = "none";
   banner.className = "status-banner status-running";
-  statusText.textContent = "正在初始化本地 FFmpeg 引擎...";
 
   try {
-    var createFFmpeg = FFmpeg.createFFmpeg;
-    var fetchFile = FFmpeg.fetchFile;
-    if (!ffmpegInstance) {
-      ffmpegInstance = createFFmpeg({
-        log: false,
-        mainName: "main",
-        corePath: new URL("./ffmpeg-core.js", window.location.href).href
-      });
-    }
-    if (!ffmpegInstance.isLoaded()) await ffmpegInstance.load();
+    await loadFFmpegWithFallback(statusText);
 
-    statusText.textContent = "正在读取素材至本地高速缓存...";
+    var fetchFile = FFmpeg.fetchFile;
+    statusText.textContent = "引擎就绪！正在读取素材至高速缓存...";
     var trackVirtualPaths = [];
     for (var tIdx = 0; tIdx < tracks.length; tIdx++) {
       var paths = [];
@@ -266,22 +287,3 @@ document.getElementById("startBtn").onclick = async function() {
     banner.className = "status-banner status-done";
     statusText.textContent = "全部 " + combos.length + " 个视频合成完成！";
     document.getElementById("currentDetail").textContent = "处理状态：已完成";
-    dlBtn.style.display = "block";
-  } catch (err) {
-    console.error(err);
-    banner.className = "status-banner";
-    statusText.textContent = "合成异常：" + (err.message || "请确认视频编码格式一致。");
-  } finally {
-    btn.disabled = false;
-  }
-};
-
-document.getElementById("downloadBtn").onclick = function() {
-  if (!outputZipBlob) return;
-  var url = URL.createObjectURL(outputZipBlob);
-  var a = document.createElement("a");
-  a.href = url;
-  a.download = "批量合成视频_" + new Date().getTime() + ".zip";
-  a.click();
-  URL.revokeObjectURL(url);
-};
