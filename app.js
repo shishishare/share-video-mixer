@@ -281,6 +281,65 @@ function streamZipToWritable(zip, writable, batchNo, fileCount, totalFiles, alre
   });
 }
 
+
+function delayMs(ms) {
+  return new Promise(function(resolve) { setTimeout(resolve, ms); });
+}
+
+// 关闭文件后再读取文件尾，检查 ZIP End Of Central Directory 标记。
+// 单包控制在约 500MB，正常情况下不需要 ZIP64。
+async function verifyWrittenZip(fileHandle) {
+  var savedFile = await fileHandle.getFile();
+  if (!savedFile || savedFile.size < 22) {
+    throw new Error("ZIP 文件写入后大小异常，文件可能不完整");
+  }
+  var tailStart = Math.max(0, savedFile.size - 65557);
+  var tail = new Uint8Array(await savedFile.slice(tailStart).arrayBuffer());
+  var found = false;
+  for (var i = tail.length - 22; i >= 0; i--) {
+    if (tail[i] === 0x50 && tail[i + 1] === 0x4b &&
+        tail[i + 2] === 0x05 && tail[i + 3] === 0x06) {
+      found = true;
+      break;
+    }
+  }
+  if (!found) {
+    throw new Error("ZIP 文件尾校验失败，未找到完整的 ZIP 结束标记");
+  }
+  return savedFile.size;
+}
+
+// 每次尝试都重新获取文件句柄和 Writable，严格串行写入。
+// 如果底层文件系统短暂锁定，最多重试 3 次。
+async function writeZipBatchWithRetry(zip, directoryHandle, zipName, batchNo, fileCount, totalFiles, alreadyPacked) {
+  var lastError = null;
+  for (var attempt = 1; attempt <= 3; attempt++) {
+    var writable = null;
+    try {
+      document.getElementById("statusText").textContent =
+        "正在保存第 " + batchNo + " 包 ZIP（第 " + attempt + " 次尝试）…";
+      var fileHandle = await directoryHandle.getFileHandle(zipName, { create: true });
+      writable = await fileHandle.createWritable({ keepExistingData: false });
+      await streamZipToWritable(zip, writable, batchNo, fileCount, totalFiles, alreadyPacked);
+      writable = null; // streamZipToWritable 已成功 close
+      var savedSize = await verifyWrittenZip(fileHandle);
+      return savedSize;
+    } catch (err) {
+      lastError = err;
+      if (writable) {
+        try { await writable.abort(); } catch (abortErr) {}
+      }
+      console.warn("ZIP 第 " + batchNo + " 包第 " + attempt + " 次写入失败：", err);
+      if (attempt < 3) {
+        document.getElementById("statusText").textContent =
+          "第 " + batchNo + " 包写入遇到文件系统异常，正在重新尝试…";
+        await delayMs(500 * attempt);
+      }
+    }
+  }
+  throw lastError || new Error("ZIP 写入失败");
+}
+
 function makeZipManifest(entries, batchNo) {
   var lines = [
     "视频批量组合合成引擎 - ZIP 分包清单",
@@ -356,6 +415,8 @@ document.getElementById("startBtn").onclick = async function() {
     var batchCount = 0;
     var packedFiles = 0;
     var zipCount = 0;
+    var directorySavedBatches = 0;
+    var fallbackDownloadBatches = 0;
     var taskStamp = Date.now();
 
     statusText.textContent = "正在整理素材清单…";
@@ -379,16 +440,36 @@ document.getElementById("startBtn").onclick = async function() {
       statusText.textContent = "正在生成第 " + zipCount + " 包 ZIP…";
 
       if (directoryHandle) {
-        var fileHandle = await directoryHandle.getFileHandle(zipName, { create: true });
-        var writable = await fileHandle.createWritable();
         try {
-          await streamZipToWritable(zip, writable, zipCount, batchEntries.length, combos.length, packedFiles);
+          await writeZipBatchWithRetry(
+            zip, directoryHandle, zipName, zipCount,
+            batchEntries.length, combos.length, packedFiles
+          );
+          directorySavedBatches += 1;
         } catch (writeErr) {
-          try { await writable.abort(); } catch (abortErr) {}
-          throw writeErr;
+          console.error("本地文件夹连续写入失败，切换为逐包下载：", writeErr);
+          // 尝试清理可能留下的不完整文件；清理失败不阻断备用下载。
+          try { await directoryHandle.removeEntry(zipName); } catch (removeErr) {}
+          directoryHandle = null;
+          statusText.textContent =
+            "本地文件夹写入连续失败，正在切换浏览器下载方式保存第 " + zipCount + " 包…";
+          document.getElementById("currentDetail").textContent =
+            "前三包等已成功保存的文件会保留；本包及后续 ZIP 将通过浏览器逐包下载。";
+          var fallbackBlob = await zip.generateAsync({
+            type: "blob",
+            streamFiles: true,
+            compression: "STORE",
+            onUpdate: function(meta) {
+              var local = meta && typeof meta.percent === "number" ? meta.percent : 0;
+              var overall = combos.length ? ((packedFiles + batchEntries.length * local / 100) / combos.length) : 1;
+              setTaskProgress(85 + overall * 15, "正在备用生成第 " + zipCount + " 包 ZIP…");
+            }
+          });
+          await waitForFallbackDownload(fallbackBlob, zipName, zipCount, batchEntries.length);
+          fallbackDownloadBatches += 1;
         }
       } else {
-        // 兼容不支持 File System Access API 的浏览器：每包最多约 500MB，逐包点击下载后才继续。
+        // 备用模式：每包约 500MB，逐包点击下载后才继续。
         var blob = await zip.generateAsync({
           type: "blob",
           streamFiles: true,
@@ -400,6 +481,7 @@ document.getElementById("startBtn").onclick = async function() {
           }
         });
         await waitForFallbackDownload(blob, zipName, zipCount, batchEntries.length);
+        fallbackDownloadBatches += 1;
       }
 
       packedFiles += batchEntries.length;
@@ -482,9 +564,10 @@ document.getElementById("startBtn").onclick = async function() {
 
     banner.className = "status-banner status-done";
     statusText.textContent = "全部 " + combos.length + " 个视频合成并打包完成！共生成 " + zipCount + " 个 ZIP。";
-    document.getElementById("currentDetail").textContent = directoryHandle
-      ? "保存位置：你选择的本地文件夹；ZIP 数量：" + zipCount
-      : "全部 ZIP 分包均已逐包下载；共 " + zipCount + " 包";
+    document.getElementById("currentDetail").textContent =
+      "共 " + zipCount + " 包；保存到所选文件夹：" + directorySavedBatches +
+      " 包；通过浏览器下载：" + fallbackDownloadBatches + " 包" +
+      (fallbackDownloadBatches ? "。请检查浏览器下载目录，并将备用下载的 ZIP 移入目标文件夹。" : "。");
     dlBtn.style.display = "none";
   } catch (err) {
     console.error(err);
