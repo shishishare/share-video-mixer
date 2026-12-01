@@ -291,3 +291,8 @@ document.getElementById("downloadBtn").onclick = function() {
   var url = URL.createObjectURL(outputZipBlob);
   var a = document.createElement("a");
   a.href = url;
+    a.download = "批量合成视频_" + new Date().getTime() + ".zip";
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
