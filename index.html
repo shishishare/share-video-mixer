@@ -5,9 +5,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>云端批量视频混剪工作台</title>
-<!-- 引入浏览器端 FFmpeg.wasm 与 ZIP 打包库 -->
-<script src="https://unpkg.com"></script>
-<script src="https://cloudflare.com"></script>
+<!-- 替换为国内高速稳定 CDN，解决加载卡死导致按钮无反应 -->
+<script src="https://staticfile.net"></script>
+<script src="https://jsdelivr.net"></script>
 <style>
   :root {
     --primary: #2563EB; --primary-hover: #1D4ED8;
@@ -19,7 +19,6 @@
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   body { background-color: var(--bg); color: var(--text); line-height: 1.5; }
 
-  /* 登录遮罩层 */
   #loginModal {
     position: fixed; inset: 0; background: rgba(15, 23, 42, 0.75); backdrop-filter: blur(4px);
     display: flex; align-items: center; justify-content: center; z-index: 999; padding: 20px;
@@ -31,7 +30,6 @@
   .login-title { font-size: 20px; font-weight: 700; margin-bottom: 8px; text-align: center; }
   .login-sub { font-size: 13px; color: var(--text-muted); text-align: center; margin-bottom: 24px; }
 
-  /* 顶部导航 */
   header {
     background: var(--card-bg); border-bottom: 1px solid var(--border);
     padding: 16px 32px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
@@ -41,7 +39,6 @@
   .user-info { display: flex; align-items: center; gap: 12px; font-size: 13px; }
   .badge { background: #EFF6FF; color: var(--primary); padding: 4px 12px; border-radius: 20px; font-weight: 500; }
 
-  /* 主布局 */
   .container {
     max-width: 1200px; margin: 24px auto; padding: 0 20px;
     display: grid; grid-template-columns: 1.65fr 1fr; gap: var(--gap);
@@ -54,7 +51,6 @@
   }
   .card-title { font-size: 16px; font-weight: 600; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; }
 
-  /* 轨道卡片区 */
   .tracks-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
   @media (max-width: 600px) { .tracks-grid { grid-template-columns: 1fr; } }
   .track-box {
@@ -78,7 +74,6 @@
     padding: 2px 8px; border-radius: 6px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
 
-  /* 表单与按钮 */
   .form-group { margin-bottom: 16px; }
   .form-label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; }
   input[type="text"], input[type="password"], select {
@@ -97,7 +92,6 @@
   }
   .btn-outline:hover { background: #EFF6FF; }
 
-  /* 状态与进度 */
   .status-banner {
     display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500;
     padding: 10px 14px; border-radius: 8px; background: #F1F5F9; margin-bottom: 16px;
@@ -115,21 +109,20 @@
 </head>
 <body>
 
-<!-- 账号登录拦截弹窗 -->
 <div id="loginModal">
   <div class="login-card">
     <div class="login-title">视频批量混剪工作台</div>
     <div class="login-sub">请输入授权账号与密码进入本地合成引擎</div>
     <div class="form-group">
       <label class="form-label">授权账号</label>
-      <input type="text" id="accUser" placeholder="请输入账号">
+      <input type="text" id="accUser" placeholder="请输入账号" onkeydown="if(event.key==='Enter') handleLogin()">
     </div>
     <div class="form-group">
       <label class="form-label">访问密码</label>
-      <input type="password" id="accPass" placeholder="请输入密码">
+      <input type="password" id="accPass" placeholder="请输入密码" onkeydown="if(event.key==='Enter') handleLogin()">
     </div>
     <div id="loginErr" style="color:#EF4444; font-size:13px; margin-bottom:12px; display:none;"></div>
-    <button class="btn-primary" onclick="handleLogin()">验证并进入工作台</button>
+    <button type="button" class="btn-primary" onclick="handleLogin()">验证并进入工作台</button>
   </div>
 </div>
 
@@ -137,17 +130,16 @@
   <div class="brand"><span class="brand-dot"></span>视频批量组合合成引擎（本地极速版）</div>
   <div class="user-info">
     <span class="badge" id="accountStatusBadge">未登录</span>
-    <button class="btn-mini" onclick="logout()">退出登录</button>
+    <button type="button" class="btn-mini" onclick="logout()">退出登录</button>
   </div>
 </header>
 
 <div class="container">
-  <!-- 左侧：动态多轨道上传区 -->
   <div>
     <div class="card">
       <div class="card-title">
         <span>1. 分段视频素材轨道（支持自由增删与排序）</span>
-        <button class="btn-outline" onclick="addTrack()">+ 新增一组轨道</button>
+        <button type="button" class="btn-outline" onclick="addTrack()">+ 新增一组轨道</button>
       </div>
       <div style="font-size:12px; color:var(--text-muted); margin-bottom:14px;">
         提示：每个轨道可上传多个片段（建议单文件 ≤ 150MB，编码格式一致以启用毫秒级无损拼接）
@@ -156,7 +148,6 @@
     </div>
   </div>
 
-  <!-- 右侧：参数与进度区 -->
   <div>
     <div class="card">
       <div class="card-title"><span>2. 合成参数设置</span></div>
@@ -176,7 +167,7 @@
           <option value="mkv">MKV（多音轨无损封装）</option>
         </select>
       </div>
-      <button class="btn-primary" id="startBtn" onclick="startLocalMerge()">开始本地无损合成</button>
+      <button type="button" class="btn-primary" id="startBtn" onclick="startLocalMerge()">开始本地无损合成</button>
     </div>
 
     <div class="card">
@@ -191,32 +182,31 @@
         <span id="currentDetail">当前处理：无</span>
         <span id="progressPercent">0%</span>
       </div>
-      <button class="btn-download" id="downloadBtn" onclick="downloadZip()">下载全部合成视频 (ZIP 压缩包)</button>
+      <button type="button" class="btn-download" id="downloadBtn" onclick="downloadZip()">下载全部合成视频 (ZIP 压缩包)</button>
     </div>
   </div>
 </div>
 
 <script>
   // ==========================================
-  // 1. 预设三种授权账号配置（你可随时修改这里的账号密码）
+  // 1. 账号权限模块（最优先独立加载，不受外部引擎影响）
   // ==========================================
   const ACCOUNTS = {
-    // 类型1：试用 3 次（每次点击完成合成扣 1 次）
     "try3": { pass: "123456", type: "count", maxCount: 3, label: "3次体验版" },
-    // 类型2：试用 3 天（首次登录成功开始计时 72 小时）
     "day3": { pass: "123456", type: "days", maxDays: 3, label: "3天体验版" },
-    // 类型3：长期永久版（无过期日、无次数限制）
     "vip888": { pass: "888888", type: "permanent", label: "永久授权版" }
   };
 
   let currentUser = null;
 
   function getRecord(username) {
-    const raw = localStorage.getItem("vm_auth_" + username);
-    return raw ? JSON.parse(raw) : null;
+    try {
+      const raw = localStorage.getItem("vm_auth_" + username);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
   }
   function saveRecord(username, data) {
-    localStorage.setItem("vm_auth_" + username, JSON.stringify(data));
+    try { localStorage.setItem("vm_auth_" + username, JSON.stringify(data)); } catch (e) {}
   }
 
   function handleLogin() {
@@ -226,10 +216,11 @@
     const cfg = ACCOUNTS[u];
 
     if (!cfg || cfg.pass !== p) {
-      errEl.textContent = "账号或密码错误，请联系管理员获取有效账号。";
+      errEl.textContent = "账号或密码错误，请检查输入（注意区分大小写）。";
       errEl.style.display = "block";
       return;
     }
 
     let rec = getRecord(u) || { usedCount: 0, firstLogin: Date.now() };
 
+    if (cfg.type === "count" && rec.usedCount >= cfg.maxCount) {
