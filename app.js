@@ -165,7 +165,6 @@ function renderTracks() {
 }
 renderTracks();
 
-var ffmpegInstance = null;
 var outputZipBlob = null;
 
 function cartesian(arrays) {
@@ -176,35 +175,6 @@ function cartesian(arrays) {
     });
     return res;
   }, [[]]);
-}
-
-async function loadFFmpegWithFallback(statusText) {
-  if (ffmpegInstance && ffmpegInstance.isLoaded()) return;
-  var createFFmpeg = FFmpeg.createFFmpeg;
-
-  var coreCandidates = [
-    "https://npmmirror.com",
-    "https://elemecdn.com",
-    new URL("./ffmpeg-core.js", window.location.href).href
-  ];
-
-  var lastErr = null;
-  for (var idx = 0; idx < coreCandidates.length; idx++) {
-    try {
-      statusText.textContent = "正在高速加载本地合成核心（线路 " + (idx + 1) + "/" + coreCandidates.length + "，首次约需 3~8 秒）...";
-      ffmpegInstance = createFFmpeg({
-        log: false,
-        mainName: "main",
-        corePath: coreCandidates[idx]
-      });
-      await ffmpegInstance.load();
-      return;
-    } catch (e) {
-      console.warn("线路 " + (idx + 1) + " 加载失败，自动切换下一线路:", e);
-      lastErr = e;
-    }
-  }
-  throw lastErr || new Error("所有引擎线路均加载失败，请检查网络连接");
 }
 
 document.getElementById("startBtn").onclick = async function() {
@@ -234,46 +204,66 @@ document.getElementById("startBtn").onclick = async function() {
   banner.className = "status-banner status-running";
 
   try {
-    await loadFFmpegWithFallback(statusText);
-
+    var createFFmpeg = FFmpeg.createFFmpeg;
     var fetchFile = FFmpeg.fetchFile;
-    statusText.textContent = "引擎就绪！正在读取素材至高速缓存...";
-    var trackVirtualPaths = [];
+    var localCoreUrl = new URL("./ffmpeg-core.js", window.location.href).href;
+
+    statusText.textContent = "正在读取视频素材至内存缓存...";
+    var trackItems = [];
     for (var tIdx = 0; tIdx < tracks.length; tIdx++) {
-      var paths = [];
+      var items = [];
       for (var fIdx = 0; fIdx < tracks[tIdx].files.length; fIdx++) {
         var code = ("000" + (fIdx + 1)).slice(-3);
         var vName = "t" + tIdx + "_" + code + ".mp4";
-        ffmpegInstance.FS("writeFile", vName, await fetchFile(tracks[tIdx].files[fIdx]));
-        paths.push({ vName: vName, code: code });
+        var fileBytes = await fetchFile(tracks[tIdx].files[fIdx]);
+        items.push({ vName: vName, code: code, bytes: fileBytes });
       }
-      trackVirtualPaths.push(paths);
+      trackItems.push(items);
     }
 
-    var combos = cartesian(trackVirtualPaths);
+    var combos = cartesian(trackItems);
     var ext = document.getElementById("outputFormat").value;
     var zip = new JSZip();
 
+    // 每次组合使用独立干净的引擎沙箱运行，彻底避免单线程 exit(0) 中断下一个视频
     for (var i = 0; i < combos.length; i++) {
       var combo = combos[i];
       var outName = combo.map(function(item) { return item.code; }).join("_") + "." + ext;
-      var pct = Math.round(((i + 1) / combos.length) * 100);
+      var pct = Math.round((i / combos.length) * 100);
 
       statusText.textContent = "正在本地合并中（" + (i + 1) + " / " + combos.length + "）...";
       document.getElementById("currentDetail").textContent = "当前输出：" + outName;
       document.getElementById("progressFill").style.width = pct + "%";
       document.getElementById("progressPercent").textContent = pct + "%";
 
-      var listContent = combo.map(function(item) { return "file '" + item.vName + "'"; }).join("\n");
-      ffmpegInstance.FS("writeFile", "list.txt", listContent);
+      var ff = createFFmpeg({
+        log: false,
+        mainName: "main",
+        corePath: localCoreUrl
+      });
+      await ff.load();
 
-      await ffmpegInstance.run("-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", outName);
+      var listLines = [];
+      for (var c = 0; c < combo.length; c++) {
+        ff.FS("writeFile", combo[c].vName, combo[c].bytes);
+        listLines.push("file '" + combo[c].vName + "'");
+      }
+      ff.FS("writeFile", "list.txt", listLines.join("\n"));
 
-      var data = ffmpegInstance.FS("readFile", outName);
+      try {
+        await ff.run("-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", outName);
+      } catch (runErr) {
+        // 兼容部分环境下 FFmpeg 正常输出后抛出的 exit(0) 信号
+        if (String(runErr).indexOf("exit(0)") === -1) throw runErr;
+      }
+
+      var data = ff.FS("readFile", outName);
       zip.file(outName, data.buffer);
-      ffmpegInstance.FS("unlink", outName);
+      try { ff.exit(); } catch (e) {}
     }
 
+    document.getElementById("progressFill").style.width = "100%";
+    document.getElementById("progressPercent").textContent = "100%";
     statusText.textContent = "正在打包 ZIP 压缩文件...";
     outputZipBlob = await zip.generateAsync({ type: "blob" });
 
@@ -289,8 +279,8 @@ document.getElementById("startBtn").onclick = async function() {
     dlBtn.style.display = "block";
   } catch (err) {
     console.error(err);
-        banner.className = "status-banner";
-    statusText.textContent = "合成异常：" + (err.message || "网络或视频编码异常，请重试。");
+    banner.className = "status-banner";
+    statusText.textContent = "合成异常：" + (err.message || err);
   } finally {
     btn.disabled = false;
   }
@@ -301,8 +291,3 @@ document.getElementById("downloadBtn").onclick = function() {
   var url = URL.createObjectURL(outputZipBlob);
   var a = document.createElement("a");
   a.href = url;
-  a.download = "批量合成视频_" + new Date().getTime() + ".zip";
-  a.click();
-  URL.revokeObjectURL(url);
-};
-
