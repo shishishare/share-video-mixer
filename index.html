@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<script src="coi-serviceworker.js"></script>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>云端批量视频混剪工作台</title>
+<!-- 引入浏览器端 FFmpeg.wasm 与 ZIP 打包库 -->
+<script src="https://unpkg.com"></script>
+<script src="https://cloudflare.com"></script>
+<style>
+  :root {
+    --primary: #2563EB; --primary-hover: #1D4ED8;
+    --success: #10B981; --warning: #F59E0B;
+    --bg: #F8FAFC; --card-bg: #FFFFFF;
+    --text: #1E293B; --text-muted: #64748B;
+    --border: #E2E8F0; --radius: 12px; --gap: 20px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { background-color: var(--bg); color: var(--text); line-height: 1.5; }
+
+  /* 登录遮罩层 */
+  #loginModal {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.75); backdrop-filter: blur(4px);
+    display: flex; align-items: center; justify-content: center; z-index: 999; padding: 20px;
+  }
+  .login-card {
+    background: #FFF; width: 100%; max-width: 400px; padding: 32px;
+    border-radius: var(--radius); box-shadow: 0 20px 25px -5px rgba(0,0,0,0.1);
+  }
+  .login-title { font-size: 20px; font-weight: 700; margin-bottom: 8px; text-align: center; }
+  .login-sub { font-size: 13px; color: var(--text-muted); text-align: center; margin-bottom: 24px; }
+
+  /* 顶部导航 */
+  header {
+    background: var(--card-bg); border-bottom: 1px solid var(--border);
+    padding: 16px 32px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+  }
+  .brand { font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+  .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); }
+  .user-info { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+  .badge { background: #EFF6FF; color: var(--primary); padding: 4px 12px; border-radius: 20px; font-weight: 500; }
+
+  /* 主布局 */
+  .container {
+    max-width: 1200px; margin: 24px auto; padding: 0 20px;
+    display: grid; grid-template-columns: 1.65fr 1fr; gap: var(--gap);
+  }
+  @media (max-width: 900px) { .container { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--card-bg); border-radius: var(--radius); padding: 24px;
+    border: 1px solid var(--border); box-shadow: 0 1px 3px rgba(0,0,0,0.03); margin-bottom: var(--gap);
+  }
+  .card-title { font-size: 16px; font-weight: 600; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; }
+
+  /* 轨道卡片区 */
+  .tracks-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+  @media (max-width: 600px) { .tracks-grid { grid-template-columns: 1fr; } }
+  .track-box {
+    border: 1.5px dashed #CBD5E1; border-radius: var(--radius); padding: 16px;
+    background: #F8FAFC; transition: all 0.2s; position: relative;
+  }
+  .track-box:hover { border-color: var(--primary); background: #EFF6FF; }
+  .track-header { display: flex; justify-content: space-between; align-items: center; font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+  .track-actions { display: flex; gap: 6px; }
+  .btn-mini {
+    background: #FFF; border: 1px solid var(--border); border-radius: 6px;
+    padding: 2px 7px; font-size: 12px; cursor: pointer; color: var(--text);
+  }
+  .btn-mini:hover { border-color: var(--primary); color: var(--primary); }
+  .btn-del:hover { border-color: #EF4444; color: #EF4444; }
+  .upload-area { cursor: pointer; padding: 8px 0; }
+  .track-hint { font-size: 12px; color: var(--text-muted); }
+  .file-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .file-tag {
+    font-size: 12px; background: #FFF; border: 1px solid var(--border);
+    padding: 2px 8px; border-radius: 6px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  /* 表单与按钮 */
+  .form-group { margin-bottom: 16px; }
+  .form-label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; }
+  input[type="text"], input[type="password"], select {
+    width: 100%; padding: 10px 12px; border: 1px solid var(--border);
+    border-radius: 8px; font-size: 14px; background: #FFF;
+  }
+  .btn-primary {
+    width: 100%; background: var(--primary); color: #FFF; border: none;
+    padding: 12px; border-radius: 8px; font-size: 15px; font-weight: 600; cursor: pointer;
+  }
+  .btn-primary:hover { background: var(--primary-hover); }
+  .btn-primary:disabled { background: #94A3B8; cursor: not-allowed; }
+  .btn-outline {
+    background: #FFF; color: var(--primary); border: 1px solid var(--primary);
+    padding: 6px 12px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer;
+  }
+  .btn-outline:hover { background: #EFF6FF; }
+
+  /* 状态与进度 */
+  .status-banner {
+    display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500;
+    padding: 10px 14px; border-radius: 8px; background: #F1F5F9; margin-bottom: 16px;
+  }
+  .status-running { background: #FEF3C7; color: #B45309; }
+  .status-done { background: #D1FAE5; color: #065F46; }
+  .progress-bar-wrap { width: 100%; height: 10px; background: #E2E8F0; border-radius: 99px; overflow: hidden; margin-bottom: 10px; }
+  .progress-bar-fill { height: 100%; width: 0%; background: var(--primary); transition: width 0.2s; }
+  .progress-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted); }
+  .btn-download {
+    display: none; width: 100%; margin-top: 16px; text-align: center; text-decoration: none;
+    background: var(--success); color: #FFF; padding: 12px; border-radius: 8px; font-weight: 600; cursor: pointer; border: none; font-size: 15px;
+  }
+</style>
+</head>
+<body>
+
+<!-- 账号登录拦截弹窗 -->
+<div id="loginModal">
+  <div class="login-card">
+    <div class="login-title">视频批量混剪工作台</div>
+    <div class="login-sub">请输入授权账号与密码进入本地合成引擎</div>
+    <div class="form-group">
+      <label class="form-label">授权账号</label>
+      <input type="text" id="accUser" placeholder="请输入账号">
+    </div>
+    <div class="form-group">
+      <label class="form-label">访问密码</label>
+      <input type="password" id="accPass" placeholder="请输入密码">
+    </div>
+    <div id="loginErr" style="color:#EF4444; font-size:13px; margin-bottom:12px; display:none;"></div>
+    <button class="btn-primary" onclick="handleLogin()">验证并进入工作台</button>
+  </div>
+</div>
+
+<header>
+  <div class="brand"><span class="brand-dot"></span>视频批量组合合成引擎（本地极速版）</div>
+  <div class="user-info">
+    <span class="badge" id="accountStatusBadge">未登录</span>
+    <button class="btn-mini" onclick="logout()">退出登录</button>
+  </div>
+</header>
+
+<div class="container">
+  <!-- 左侧：动态多轨道上传区 -->
+  <div>
+    <div class="card">
+      <div class="card-title">
+        <span>1. 分段视频素材轨道（支持自由增删与排序）</span>
+        <button class="btn-outline" onclick="addTrack()">+ 新增一组轨道</button>
+      </div>
+      <div style="font-size:12px; color:var(--text-muted); margin-bottom:14px;">
+        提示：每个轨道可上传多个片段（建议单文件 ≤ 150MB，编码格式一致以启用毫秒级无损拼接）
+      </div>
+      <div class="tracks-grid" id="tracksContainer"></div>
+    </div>
+  </div>
+
+  <!-- 右侧：参数与进度区 -->
+  <div>
+    <div class="card">
+      <div class="card-title"><span>2. 合成参数设置</span></div>
+      <div class="form-group">
+        <label class="form-label">当前合并顺序预览</label>
+        <input type="text" id="orderPreview" readonly style="background:#F8FAFC; color:#475569;">
+      </div>
+      <div class="form-group">
+        <label class="form-label">预计生成总组合数</label>
+        <input type="text" id="comboCountPreview" value="0 个视频" readonly style="background:#F8FAFC; color:var(--primary); font-weight:600;">
+      </div>
+      <div class="form-group">
+        <label class="form-label">输出封装格式</label>
+        <select id="outputFormat">
+          <option value="mp4">MP4（通用兼容性最佳）</option>
+          <option value="mov">MOV（苹果/剪辑软件友好）</option>
+          <option value="mkv">MKV（多音轨无损封装）</option>
+        </select>
+      </div>
+      <button class="btn-primary" id="startBtn" onclick="startLocalMerge()">开始本地无损合成</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>3. 任务进度与结果输出</span></div>
+      <div class="status-banner" id="statusBanner">
+        <span id="statusText">等待添加素材并启动任务</span>
+      </div>
+      <div class="progress-bar-wrap">
+        <div class="progress-bar-fill" id="progressFill"></div>
+      </div>
+      <div class="progress-meta">
+        <span id="currentDetail">当前处理：无</span>
+        <span id="progressPercent">0%</span>
+      </div>
+      <button class="btn-download" id="downloadBtn" onclick="downloadZip()">下载全部合成视频 (ZIP 压缩包)</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  // ==========================================
+  // 1. 预设三种授权账号配置（你可随时修改这里的账号密码）
+  // ==========================================
+  const ACCOUNTS = {
+    // 类型1：试用 3 次（每次点击完成合成扣 1 次）
+    "try3": { pass: "123456", type: "count", maxCount: 3, label: "3次体验版" },
+    // 类型2：试用 3 天（首次登录成功开始计时 72 小时）
+    "day3": { pass: "123456", type: "days", maxDays: 3, label: "3天体验版" },
+    // 类型3：长期永久版（无过期日、无次数限制）
+    "vip888": { pass: "888888", type: "permanent", label: "永久授权版" }
+  };
+
+  let currentUser = null;
+
+  function getRecord(username) {
+    const raw = localStorage.getItem("vm_auth_" + username);
+    return raw ? JSON.parse(raw) : null;
+  }
+  function saveRecord(username, data) {
+    localStorage.setItem("vm_auth_" + username, JSON.stringify(data));
+  }
+
+  function handleLogin() {
+    const u = document.getElementById("accUser").value.trim();
+    const p = document.getElementById("accPass").value.trim();
+    const errEl = document.getElementById("loginErr");
+    const cfg = ACCOUNTS[u];
+
+    if (!cfg || cfg.pass !== p) {
+      errEl.textContent = "账号或密码错误，请联系管理员获取有效账号。";
+      errEl.style.display = "block";
+      return;
+    }
+
+    let rec = getRecord(u) || { usedCount: 0, firstLogin: Date.now() };
+
