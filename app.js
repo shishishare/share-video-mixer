@@ -165,7 +165,14 @@ function renderTracks() {
 }
 renderTracks();
 
-var outputZipBlob = null;
+var currentBatchBlob = null;
+var currentBatchFilename = null;
+var pendingBatchResolve = null;
+var pendingBatchDownloadStarted = false;
+var currentBatchUrl = null;
+var batchSequence = 1;
+var ZIP_TARGET_BYTES = 500 * 1024 * 1024;
+var ZIP_WARN_BYTES = 1024 * 1024 * 1024;
 
 function cartesian(arrays) {
   return arrays.reduce(function(a, b) {
@@ -175,6 +182,118 @@ function cartesian(arrays) {
     });
     return res;
   }, [[]]);
+}
+
+function setTaskProgress(percent, detail) {
+  var value = Math.max(0, Math.min(100, Math.round(percent)));
+  document.getElementById("progressFill").style.width = value + "%";
+  document.getElementById("progressPercent").textContent = value + "%";
+  if (detail) document.getElementById("currentDetail").textContent = detail;
+}
+
+function downloadCurrentBatch() {
+  var button = document.getElementById("downloadBtn");
+  if (currentBatchBlob) {
+    var blob = currentBatchBlob;
+    var filename = currentBatchFilename || ("批量合成视频_" + String(batchSequence).padStart(3, "0") + ".zip");
+    currentBatchUrl = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = currentBatchUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    currentBatchBlob = null;
+    currentBatchFilename = null;
+    pendingBatchDownloadStarted = true;
+    button.textContent = "下载完成后，点击此处继续下一包";
+    document.getElementById("statusText").textContent = "浏览器已开始下载 " + filename + "；请等待下载完成，再点击下方按钮继续。";
+    return;
+  }
+  if (pendingBatchResolve && pendingBatchDownloadStarted) {
+    if (currentBatchUrl) {
+      URL.revokeObjectURL(currentBatchUrl);
+      currentBatchUrl = null;
+    }
+    pendingBatchDownloadStarted = false;
+    button.style.display = "none";
+    button.textContent = "下载 ZIP 分包";
+    var resume = pendingBatchResolve;
+    pendingBatchResolve = null;
+    resume();
+  }
+}
+
+document.getElementById("downloadBtn").onclick = downloadCurrentBatch;
+
+function waitForFallbackDownload(blob, filename, batchNo, fileCount) {
+  return new Promise(function(resolve) {
+    currentBatchFilename = filename;
+    currentBatchBlob = blob;
+    pendingBatchResolve = resolve;
+    pendingBatchDownloadStarted = false;
+    var button = document.getElementById("downloadBtn");
+    button.textContent = "下载第 " + batchNo + " 包 ZIP";
+    button.style.display = "block";
+    document.getElementById("statusText").textContent = "第 " + batchNo + " 包已打包（" + fileCount + " 个视频），点击下方按钮下载；下载完成后再次点击继续";
+    document.getElementById("currentDetail").textContent = "待保存文件：" + filename + "（" + fileCount + " 个视频）";
+  });
+}
+
+function streamZipToWritable(zip, writable, batchNo, fileCount, totalFiles, alreadyPacked) {
+  return new Promise(function(resolve, reject) {
+    var stream = zip.generateInternalStream({
+      type: "uint8array",
+      streamFiles: true,
+      compression: "STORE"
+    });
+    var writeChain = Promise.resolve();
+    var settled = false;
+    function fail(err) {
+      if (settled) return;
+      settled = true;
+      try { stream.pause(); } catch (e) {}
+      reject(err);
+    }
+    stream.on("data", function(chunk, meta) {
+      stream.pause();
+      writeChain = writeChain.then(function() {
+        return writable.write(chunk);
+      }).then(function() {
+        var local = meta && typeof meta.percent === "number" ? meta.percent : 0;
+        var overall = totalFiles ? ((alreadyPacked + fileCount * local / 100) / totalFiles) : 1;
+        setTaskProgress(85 + overall * 15, "正在流式写入第 " + batchNo + " 包 ZIP…");
+        stream.resume();
+      });
+      writeChain.catch(fail);
+    });
+    stream.on("error", fail);
+    stream.on("end", function() {
+      writeChain.then(function() {
+        return writable.close();
+      }).then(function() {
+        if (settled) return;
+        settled = true;
+        resolve();
+      }).catch(fail);
+    });
+    stream.resume();
+  });
+}
+
+function makeZipManifest(entries, batchNo) {
+  var lines = [
+    "视频批量组合合成引擎 - ZIP 分包清单",
+    "分包编号：" + batchNo,
+    "生成时间：" + new Date().toLocaleString(),
+    "本包视频数量：" + entries.length,
+    "",
+    "文件名\t大小（字节）"
+  ];
+  entries.forEach(function(item) {
+    lines.push(item.name + "\t" + item.size);
+  });
+  return lines.join("\n");
 }
 
 document.getElementById("startBtn").onclick = async function() {
@@ -201,71 +320,159 @@ document.getElementById("startBtn").onclick = async function() {
   var dlBtn = document.getElementById("downloadBtn");
   btn.disabled = true;
   dlBtn.style.display = "none";
+  currentBatchBlob = null;
+  currentBatchFilename = null;
+  pendingBatchResolve = null;
+  pendingBatchDownloadStarted = false;
+  currentBatchUrl = null;
+  batchSequence = 1;
   banner.className = "status-banner status-running";
+
+  var directoryHandle = null;
+  var useDirectoryStream = typeof window.showDirectoryPicker === "function";
+  if (useDirectoryStream) {
+    try {
+      statusText.textContent = "请选择 ZIP 压缩包保存文件夹…";
+      directoryHandle = await window.showDirectoryPicker({ mode: "readwrite" });
+    } catch (pickErr) {
+      statusText.textContent = "已取消任务：未选择保存文件夹";
+      banner.className = "status-banner";
+      btn.disabled = false;
+      return;
+    }
+  }
 
   try {
     var createFFmpeg = FFmpeg.createFFmpeg;
     var fetchFile = FFmpeg.fetchFile;
     var localCoreUrl = new URL("./ffmpeg-core.js", window.location.href).href;
-
-    statusText.textContent = "正在读取视频素材至内存缓存...";
     var trackItems = [];
+    var trackFiles = [];
+    var combos;
+    var ext = document.getElementById("outputFormat").value;
+    var zip = new JSZip();
+    var batchEntries = [];
+    var batchBytes = 0;
+    var batchCount = 0;
+    var packedFiles = 0;
+    var zipCount = 0;
+    var taskStamp = Date.now();
+
+    statusText.textContent = "正在整理素材清单…";
     for (var tIdx = 0; tIdx < tracks.length; tIdx++) {
       var items = [];
       for (var fIdx = 0; fIdx < tracks[tIdx].files.length; fIdx++) {
         var code = ("000" + (fIdx + 1)).slice(-3);
         var vName = "t" + tIdx + "_" + code + ".mp4";
-        var fileBytes = await fetchFile(tracks[tIdx].files[fIdx]);
-        items.push({ vName: vName, code: code, bytes: fileBytes });
+        // 只保存 File 引用，不提前把全部源视频读入内存。
+        items.push({ vName: vName, code: code, file: tracks[tIdx].files[fIdx] });
       }
       trackItems.push(items);
     }
+    combos = cartesian(trackItems);
 
-    var combos = cartesian(trackItems);
-    var ext = document.getElementById("outputFormat").value;
-    var zip = new JSZip();
+    async function flushZipBatch() {
+      if (!batchEntries.length) return;
+      zipCount += 1;
+      var zipName = "批量合成视频_" + taskStamp + "_" + String(zipCount).padStart(3, "0") + ".zip";
+      zip.file("打包清单.txt", makeZipManifest(batchEntries, zipCount), { compression: "STORE" });
+      statusText.textContent = "正在生成第 " + zipCount + " 包 ZIP…";
 
-    // 每次组合使用独立干净的引擎沙箱运行，彻底避免单线程 exit(0) 中断下一个视频
+      if (directoryHandle) {
+        var fileHandle = await directoryHandle.getFileHandle(zipName, { create: true });
+        var writable = await fileHandle.createWritable();
+        try {
+          await streamZipToWritable(zip, writable, zipCount, batchEntries.length, combos.length, packedFiles);
+        } catch (writeErr) {
+          try { await writable.abort(); } catch (abortErr) {}
+          throw writeErr;
+        }
+      } else {
+        // 兼容不支持 File System Access API 的浏览器：每包最多约 500MB，逐包点击下载后才继续。
+        var blob = await zip.generateAsync({
+          type: "blob",
+          streamFiles: true,
+          compression: "STORE",
+          onUpdate: function(meta) {
+            var local = meta && typeof meta.percent === "number" ? meta.percent : 0;
+            var overall = combos.length ? ((packedFiles + batchEntries.length * local / 100) / combos.length) : 1;
+            setTaskProgress(85 + overall * 15, "正在生成第 " + zipCount + " 包 ZIP…");
+          }
+        });
+        await waitForFallbackDownload(blob, zipName, zipCount, batchEntries.length);
+      }
+
+      packedFiles += batchEntries.length;
+      document.getElementById("progressFill").style.width = (85 + packedFiles / combos.length * 15) + "%";
+      document.getElementById("progressPercent").textContent = Math.round(85 + packedFiles / combos.length * 15) + "%";
+      document.getElementById("currentDetail").textContent = "已完成打包：" + packedFiles + " / " + combos.length + " 个视频；已生成 " + zipCount + " 包";
+
+      // 释放本批 ZIP 对象及其视频字节引用，再开始下一批。
+      zip = null;
+      batchEntries = [];
+      batchBytes = 0;
+      batchCount = 0;
+      zip = new JSZip();
+    }
+
     for (var i = 0; i < combos.length; i++) {
       var combo = combos[i];
       var outName = combo.map(function(item) { return item.code; }).join("_") + "." + ext;
-      var pct = Math.round((i / combos.length) * 100);
-
-      statusText.textContent = "正在本地合并中（" + (i + 1) + " / " + combos.length + "）...";
+      var pct = Math.round(((i + 1) / combos.length) * 85);
+      statusText.textContent = "正在本地合并中（" + (i + 1) + " / " + combos.length + "）…";
       document.getElementById("currentDetail").textContent = "当前输出：" + outName;
-      document.getElementById("progressFill").style.width = pct + "%";
-      document.getElementById("progressPercent").textContent = pct + "%";
+      setTaskProgress(pct, "当前输出：" + outName);
 
       var ff = createFFmpeg({
         log: false,
         mainName: "main",
         corePath: localCoreUrl
       });
-      await ff.load();
-
-      var listLines = [];
-      for (var c = 0; c < combo.length; c++) {
-        ff.FS("writeFile", combo[c].vName, combo[c].bytes);
-        listLines.push("file '" + combo[c].vName + "'");
-      }
-      ff.FS("writeFile", "list.txt", listLines.join("\n"));
-
+      var outputData = null;
       try {
-        await ff.run("-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", outName);
-      } catch (runErr) {
-        // 兼容部分环境下 FFmpeg 正常输出后抛出的 exit(0) 信号
-        if (String(runErr).indexOf("exit(0)") === -1) throw runErr;
+        await ff.load();
+        var listLines = [];
+        for (var c = 0; c < combo.length; c++) {
+          var inputBytes = await fetchFile(combo[c].file);
+          ff.FS("writeFile", combo[c].vName, inputBytes);
+          inputBytes = null;
+          listLines.push("file '" + combo[c].vName + "'");
+        }
+        ff.FS("writeFile", "list.txt", listLines.join("\n"));
+        try {
+          await ff.run("-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", outName);
+        } catch (runErr) {
+          if (String(runErr).indexOf("exit(0)") === -1) throw runErr;
+        }
+        outputData = ff.FS("readFile", outName);
+      } finally {
+        try { ff.exit(); } catch (exitErr) {}
       }
 
-      var data = ff.FS("readFile", outName);
-      zip.file(outName, data.buffer);
-      try { ff.exit(); } catch (e) {}
+      if (!outputData || !outputData.byteLength) {
+        throw new Error("合成结果为空：" + outName);
+      }
+      var outputSize = outputData.byteLength;
+      // 若加入当前视频会超过目标包大小，先保存上一包，避免把多个大文件堆在同一个 ZIP 中。
+      if (batchEntries.length && batchBytes + outputSize > ZIP_TARGET_BYTES) {
+        await flushZipBatch();
+      }
+      if (outputSize > ZIP_WARN_BYTES) {
+        statusText.textContent = "提示：单个视频超过 1GB，将单独打包：" + outName;
+      }
+      zip.file(outName, outputData, { binary: true, compression: "STORE" });
+      batchEntries.push({ name: outName, size: outputSize });
+      batchBytes += outputSize;
+      batchCount += 1;
+      outputData = null;
+
+      if (batchBytes >= ZIP_TARGET_BYTES) {
+        await flushZipBatch();
+      }
     }
 
-    document.getElementById("progressFill").style.width = "100%";
-    document.getElementById("progressPercent").textContent = "100%";
-    statusText.textContent = "正在打包 ZIP 压缩文件...";
-    outputZipBlob = await zip.generateAsync({ type: "blob" });
+    await flushZipBatch();
+    setTaskProgress(100, "全部视频已完成打包");
 
     if (cfg && cfg.type === "count") {
       rec.usedCount += 1;
@@ -274,25 +481,17 @@ document.getElementById("startBtn").onclick = async function() {
     }
 
     banner.className = "status-banner status-done";
-    statusText.textContent = "全部 " + combos.length + " 个视频合成完成！";
-    document.getElementById("currentDetail").textContent = "处理状态：已完成";
-    dlBtn.style.display = "block";
+    statusText.textContent = "全部 " + combos.length + " 个视频合成并打包完成！共生成 " + zipCount + " 个 ZIP。";
+    document.getElementById("currentDetail").textContent = directoryHandle
+      ? "保存位置：你选择的本地文件夹；ZIP 数量：" + zipCount
+      : "全部 ZIP 分包均已逐包下载；共 " + zipCount + " 包";
+    dlBtn.style.display = "none";
   } catch (err) {
     console.error(err);
     banner.className = "status-banner";
-    statusText.textContent = "合成异常：" + (err.message || err);
+    statusText.textContent = "任务异常：" + (err && err.message ? err.message : err);
+    document.getElementById("currentDetail").textContent = "已完成的 ZIP 分包会保留；请根据错误提示处理后重试。";
   } finally {
     btn.disabled = false;
   }
 };
-
-document.getElementById("downloadBtn").onclick = function() {
-  if (!outputZipBlob) return;
-  var url = URL.createObjectURL(outputZipBlob);
-  var a = document.createElement("a");
-  a.href = url;
-    a.download = "批量合成视频_" + new Date().getTime() + ".zip";
-  a.click();
-  URL.revokeObjectURL(url);
-};
-
