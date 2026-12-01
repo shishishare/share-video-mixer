@@ -178,7 +178,6 @@ function cartesian(arrays) {
   }, [[]]);
 }
 
-// 多线路自动测速加载 FFmpeg 核心引擎（解决 GitHub 下载 25MB wasm 断流问题）
 async function loadFFmpegWithFallback(statusText) {
   if (ffmpegInstance && ffmpegInstance.isLoaded()) return;
   var createFFmpeg = FFmpeg.createFFmpeg;
@@ -287,3 +286,6 @@ document.getElementById("startBtn").onclick = async function() {
     banner.className = "status-banner status-done";
     statusText.textContent = "全部 " + combos.length + " 个视频合成完成！";
     document.getElementById("currentDetail").textContent = "处理状态：已完成";
+    dlBtn.style.display = "block";
+  } catch (err) {
+    console.error(err);
