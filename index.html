@@ -1,7 +1,8 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" translate="no">
 <head>
 <meta charset="UTF-8">
+<meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>云端批量视频混剪工作台</title>
 <style>
@@ -118,7 +119,7 @@
       <input type="password" id="accPass" placeholder="请输入密码" onkeydown="if(event.key==='Enter') handleLogin()">
     </div>
     <div id="loginErr" style="color:#EF4444; font-size:13px; margin-bottom:12px; display:none;"></div>
-    <button type="button" class="btn-primary" onclick="handleLogin()">验证并进入工作台</button>
+    <button type="button" id="loginBtn" class="btn-primary" onclick="handleLogin()">验证并进入工作台</button>
   </div>
 </div>
 
@@ -183,8 +184,10 @@
   </div>
 </div>
 
-<!-- 1. 账号权限与界面交互脚本（独立运行，零外部依赖） -->
 <script>
+  // ==========================================
+  // 1. 预设三种授权账号配置
+  // ==========================================
   const ACCOUNTS = {
     "try3": { pass: "123456", type: "count", maxCount: 3, label: "3次体验版" },
     "day3": { pass: "123456", type: "days", maxDays: 3, label: "3天体验版" },
@@ -192,38 +195,39 @@
   };
 
   let currentUser = null;
+  const memoryStore = {};
 
   function getRecord(username) {
     try {
-      const raw = localStorage.getItem("vm_auth_" + username);
-      return raw ? JSON.parse(raw) : null;
-    } catch (e) { return null; }
+      const raw = window.localStorage.getItem("vm_auth_" + username);
+      if (raw) return JSON.parse(raw);
+    } catch (e) {}
+    return memoryStore[username] || null;
   }
+
   function saveRecord(username, data) {
-    try { localStorage.setItem("vm_auth_" + username, JSON.stringify(data)); } catch (e) {}
+    memoryStore[username] = data;
+    try {
+      window.localStorage.setItem("vm_auth_" + username, JSON.stringify(data));
+    } catch (e) {}
   }
 
   function handleLogin() {
-    const u = document.getElementById("accUser").value.trim();
-    const p = document.getElementById("accPass").value.trim();
-    const errEl = document.getElementById("loginErr");
-    const cfg = ACCOUNTS[u];
+    try {
+      const u = (document.getElementById("accUser").value || "").trim();
+      const p = (document.getElementById("accPass").value || "").trim();
+      const errEl = document.getElementById("loginErr");
+      const cfg = ACCOUNTS[u];
 
-    if (!cfg || cfg.pass !== p) {
-      errEl.textContent = "账号或密码错误，请检查输入（注意区分大小写）。";
-      errEl.style.display = "block";
-      return;
-    }
+      if (!cfg || cfg.pass !== p) {
+        if (errEl) {
+          errEl.textContent = "账号或密码错误，请检查输入（注意区分大小写）。";
+          errEl.style.display = "block";
+        } else {
+          alert("账号或密码错误");
+        }
+        return;
+      }
 
-    let rec = getRecord(u) || { usedCount: 0, firstLogin: Date.now() };
+      let rec = getRecord(u) || { usedCount: 0, firstLogin: Date.now() };
 
-    if (cfg.type === "count" && rec.usedCount >= cfg.maxCount) {
-      errEl.textContent = `该账号（${cfg.maxCount}次试用）已用完，登录已失效。`;
-      errEl.style.display = "block";
-      return;
-    }
-
-    if (cfg.type === "days") {
-      const elapsedDays = (Date.now() - rec.firstLogin) / (1000 * 60 * 60 * 24);
-      if (elapsedDays > cfg.maxDays) {
-        errEl.textContent = `该账号（${cfg.maxDays}天试用期）已过期，登录已失效。`;
