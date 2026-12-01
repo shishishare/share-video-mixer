@@ -183,10 +183,7 @@
   </div>
 </div>
 
-<!-- 放在页面最底部异步加载，彻底杜绝阻塞登录按钮 -->
-<script src="https://staticfile.net"></script>
-<script src="https://jsdelivr.net"></script>
-
+<!-- 1. 优先执行业务与登录脚本，绝不被任何外部脚本阻塞 -->
 <script>
   const ACCOUNTS = {
     "try3": { pass: "123456", type: "count", maxCount: 3, label: "3次体验版" },
@@ -227,3 +224,6 @@
     }
 
     if (cfg.type === "days") {
+      const elapsedDays = (Date.now() - rec.firstLogin) / (1000 * 60 * 60 * 24);
+      if (elapsedDays > cfg.maxDays) {
+        errEl.textContent = `该账号（${cfg.maxDays}天试用期）已过期，登录已失效。`;
